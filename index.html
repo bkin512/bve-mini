@@ -66,6 +66,9 @@ body{display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px)
 #rev button{padding:14px 10px;border:0;border-radius:10px;background:rgba(28,37,48,.85);color:var(--fg);font-size:14px}
 #rev button.on{background:var(--acc)}
 #menu,#warp{position:absolute;inset:0;background:rgba(10,14,20,.94);padding:calc(env(safe-area-inset-top,0px) + 16px) 16px 16px;overflow:auto;display:none}
+#maps .mrow{display:flex;align-items:center;gap:6px;margin-top:6px}
+#maps .mrow input{width:24px;height:24px;flex:none}
+#maps .mrow button{margin:0}
 #menu #close{background:#e53935}
 #menu input[type=number]{padding:10px;border-radius:8px;background:#0b0f14;color:var(--fg);border:1px solid #334;width:150px;font-size:15px;user-select:text;-webkit-user-select:text}
 #menu textarea{width:100%;height:140px;background:#0b0f14;color:var(--fg);border:1px solid #334;border-radius:8px;user-select:text;-webkit-user-select:text}
@@ -101,6 +104,8 @@ body{display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px)
 <div id="menu">
 <h2>zipから読み込み</h2>
 <label>zipを選ぶ<input id="zip" type="file" accept=".zip,application/zip" hidden></label><button id="close">閉じる</button>
+<div id="vsel"></div>
+<label style="display:block;margin-top:10px"><input type="checkbox" id="trshow" checked style="width:22px;height:22px;vertical-align:middle"> 他の列車を表示</label>
 <div id="lastzip"></div>
 <div id="maps"></div>
 <h2>前方の停止列車(信号の確認用)</h2>
@@ -111,6 +116,9 @@ body{display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px)
 <textarea id="ta" placeholder="ここにマップを貼り付け"></textarea><br>
 <button id="load">貼り付けを読み込む</button>
 <div id="log"></div>
+<h2>読み込みレポート</h2>
+<textarea id="rpt" readonly style="height:170px;font-size:12px"></textarea>
+<button id="rptcopy">レポートをコピー</button>
 </div>
 <script>
 const $=id=>document.getElementById(id);
@@ -138,37 +146,49 @@ Curve.End;
 Station['C'].Put(0,-1,0);
 2200;`;
 
-let pts=[],stations=[],trackEnd=0,staNames={},mapText='',structPath={},OBJS=[],UG=[],UR=[],GG=[],SECS=[],ZONES=[],SLIM=[],SIGDEF={},ASP=[],LEAD=null,atsB=false,ATSL=Infinity,FOGS=[],BGS=[],FOG={s:120,e:620,c:[.81,.9,.97]},lastBgCss='';
+let pts=[],stations=[],trackEnd=0,staNames={},mapText='',structPath={},OBJS=[],UG=[],UR=[],GG=[],SECS=[],ZONES=[],SLIM=[],SIGDEF={},ASP=[],LEAD=null,atsB=false,ATSL=Infinity,FOGS=[],BGS=[],FOG={s:120,e:620,c:[.81,.9,.97]},lastBgCss='',RPT={unk:{},missing:new Set(),bin:new Set(),dds:new Set(),texMissing:new Set()},TRDEF={},TRAT=null,TRLIST=[],TRCARS=[],SHOWTR=true;
 const STEP=5;
 const sp=s=>s.split(',').map(t=>t.trim().replace(/^['"]|['"]$/g,''));
 
 function parseMap(src){
   const events=[];let dist=0;SLIM=[];
-  const cmds=src.replace(/\/\/.*$/gm,'').split(';');
+  const tdefs={},VARS={},UNK={},evalExpr=s=>{if(!/^[\d\s+\-*/%().]+$/.test(s))return NaN;try{return Function('return ('+s+')')()}catch(e){return NaN}};
+  const cmds=src.replace(/\/\/.*$/gm,'').replace(/BveTs Map[^\r\n]*/gi,'').split(';');
   for(let c of cmds){
     c=c.trim();if(!c)continue;
+    {const mv=c.match(/^\$(\w+)\s*=\s*([\s\S]+)$/);
+     if(mv){const rhs=mv[2].replace(/\$(\w+)/g,(a,n)=>n in VARS?VARS[n]:a).trim(),val=evalExpr(rhs);VARS[mv[1]]=isNaN(val)?rhs:val;continue}
+     if(c.includes('$'))c=c.replace(/\$(\w+)/g,(a,n)=>n in VARS?VARS[n]:a)}
     if(/^-?\d+(\.\d+)?$/.test(c)){dist=parseFloat(c);continue}
+    if(/^[\d\s+\-*/%().]+$/.test(c)&&/\d/.test(c)){const dv=evalExpr(c);if(!isNaN(dv)){dist=dv;continue}}
     let m;
     if(/^Curve\.(Begin|Change)\b/i.test(c)&&(m=c.match(/^Curve\.\w+\s*\(?\s*(-?[\d.]+)/i))){events.push({d:dist,t:'curve',v:parseFloat(m[1])});continue}
     if(/^Curve\.End/i.test(c)){events.push({d:dist,t:'curve',v:0});continue}
+    if(m=c.match(/^Legacy\.Curve\s*\(\s*(-?[\d.]+)/i)){events.push({d:dist,t:'curve',v:parseFloat(m[1])});continue}
+    if(m=c.match(/^Legacy\.Pitch\s*\(\s*(-?[\d.]+)/i)){events.push({d:dist,t:'grad',v:parseFloat(m[1])});continue}
     if(m=c.match(/^Gradient\.(?:Begin|Pitch|Change)\w*\s*\(?\s*(-?[\d.]+)/i)){events.push({d:dist,t:'grad',v:parseFloat(m[1])});continue}
     if(/^Gradient\.End/i.test(c)){events.push({d:dist,t:'grad',v:0});continue}
     if(m=c.match(/^Station\[\s*['"]?([^'"\]]+)['"]?\s*\]\.Put\s*(?:\(([^)]*)\))?/i)){const a=m[2]?sp(m[2]):[];events.push({d:dist,t:'sta',v:m[1],door:+a[0]||0});continue}
-    if(m=c.match(/^Structure\[\s*['"]([^'"]+)['"]\s*\]\.(Put0|Put)\s*\(([^)]*)\)/i)){const a=sp(m[3]),z0=m[2].toLowerCase()==='put0';events.push({d:dist,t:'put',az:z0?0:+a[3]||0,rx:z0?0:+a[4]||0,ry:z0?0:+a[5]||0,rz:z0?0:+a[6]||0,key:m[1],tk:a[0],ax:z0?0:+a[1]||0,ay:z0?0:+a[2]||0,len:Math.max(1,+(z0?a[2]:a[8])||10)});continue}
-    if(m=c.match(/^Repeater\[\s*['"]([^'"]+)['"]\s*\]\.(Begin0|Begin)\s*\(([^)]*)\)/i)){const a=sp(m[3]),z0=m[2].toLowerCase()==='begin0';events.push({d:dist,t:'rep',az:z0?0:+a[3]||0,rx:z0?0:+a[4]||0,ry:z0?0:+a[5]||0,rz:z0?0:+a[6]||0,id:m[1],key:a[a.length-1],tk:a[0],ax:z0?0:+a[1]||0,ay:z0?0:+a[2]||0,iv:+(z0?a[3]:a[9])||10});continue}
-    if(m=c.match(/^Repeater\[\s*['"]([^'"]+)['"]\s*\]\.End/i)){events.push({d:dist,t:'repend',id:m[1]});continue}
-    if(m=c.match(/^Track\[\s*['"]([^'"]+)['"]\s*\]\.Position\s*\(([^)]*)\)/i)){const a=sp(m[2]);events.push({d:dist,t:'tpos',k:m[1],x:+a[0]||0,y:+a[1]||0});continue}
-    if(m=c.match(/^Track\[\s*['"]([^'"]+)['"]\s*\]\.X\.Interpolate\s*\(([^)]*)\)/i)){const a=sp(m[2]);events.push({d:dist,t:'xi',k:m[1],x:(a[0]===undefined||a[0]==='')?null:+a[0]});continue}
+    if(m=c.match(/^Structure\[\s*['"]?([^'"\]]+?)['"]?\s*\]\.(Put0|Put)\s*\(([^)]*)\)/i)){const a=sp(m[3]),z0=m[2].toLowerCase()==='put0';events.push({d:dist,t:'put',az:z0?0:+a[3]||0,rx:z0?0:+a[4]||0,ry:z0?0:+a[5]||0,rz:z0?0:+a[6]||0,key:m[1],tk:a[0],ax:z0?0:+a[1]||0,ay:z0?0:+a[2]||0,len:Math.max(1,+(z0?a[2]:a[8])||10)});continue}
+    if(m=c.match(/^Structure\[\s*['"]?([^'"\]]+?)['"]?\s*\]\.PutBetween\s*\(([^)]*)\)/i)){const a=sp(m[2]);events.push({d:dist,t:'putb',key:m[1],tk:a[0],tk2:a[1],az:0,rx:0,ry:0,rz:0,len:25});continue}
+    if(m=c.match(/^Repeater\[\s*['"]?([^'"\]]+?)['"]?\s*\]\.(Begin0|Begin)\s*\(([^)]*)\)/i)){const a=sp(m[3]),z0=m[2].toLowerCase()==='begin0';events.push({d:dist,t:'rep',az:z0?0:+a[3]||0,rx:z0?0:+a[4]||0,ry:z0?0:+a[5]||0,rz:z0?0:+a[6]||0,id:m[1],key:a[a.length-1],tk:a[0],ax:z0?0:+a[1]||0,ay:z0?0:+a[2]||0,iv:+(z0?a[3]:a[9])||10});continue}
+    if(m=c.match(/^Repeater\[\s*['"]?([^'"\]]+?)['"]?\s*\]\.End/i)){events.push({d:dist,t:'repend',id:m[1]});continue}
+    if(m=c.match(/^Track\[\s*['"]?([^'"\]]+?)['"]?\s*\]\.Position\s*\(([^)]*)\)/i)){const a=sp(m[2]);events.push({d:dist,t:'tpos',k:m[1],x:+a[0]||0,y:+a[1]||0});continue}
+    if(m=c.match(/^Track\[\s*['"]?([^'"\]]+?)['"]?\s*\]\.X\.Interpolate\s*\(([^)]*)\)/i)){const a=sp(m[2]);events.push({d:dist,t:'xi',k:m[1],x:(a[0]===undefined||a[0]==='')?null:+a[0]});continue}
     if(/^Curve\.BeginTransition/i.test(c)){events.push({d:dist,t:'ctr'});continue}
     if(/^Gradient\.BeginTransition/i.test(c)){events.push({d:dist,t:'gtr'});continue}
+    if(m=c.match(/^Train\.Add\s*\(([^)]*)\)/i)){const a=sp(m[1]);tdefs[a[0]]={key:a[0],file:a[1],tk:a[2],dir:+a[3]||-1,stops:[]};continue}
+    if(m=c.match(/^Train\[\s*['"]?([^'"\]]+?)['"]?\s*\]\.Stop\s*\(([^)]*)\)/i)){const a=sp(m[2]).map(evalArg),T=tdefs[m[1]]||(tdefs[m[1]]={key:m[1],stops:[]});T.stops.push({d:dist,decel:a[0]>0?a[0]:1.3,wait:a[1]>=0?a[1]:20,accel:a[2]>0?a[2]:2.5,vmax:a[3]>0?a[3]:80});continue}
     if(m=c.match(/^Section\.BeginNew\s*\(([^)]*)\)/i)){events.push({d:dist,t:'secnew',asp:sp(m[1]).map(Number)});continue}
-    if(m=c.match(/^Section\.SetSpeedLimit\s*\(([^)]*)\)/i)){SLIM=sp(m[1]).map(Number);continue}
+    if(m=c.match(/^(?:Section\.SetSpeedLimit|SpeedLimit\.SetSignal)\s*\(([^)]*)\)/i)){SLIM=sp(m[1]).map(x=>x===''?NaN:Number(x));continue}
     if(m=c.match(/^SpeedLimit\.Begin\s*\(([^)]*)\)/i)){events.push({d:dist,t:'slb',v:+sp(m[1])[0]});continue}
     if(/^SpeedLimit\.End/i.test(c)){events.push({d:dist,t:'sle'});continue}
     if(m=c.match(/^Legacy\.Fog\s*\(([^)]*)\)/i)){const a=sp(m[1]).map(Number);events.push({d:dist,t:'fog',s:a[0],e:a[1],r:a[2],g:a[3],b:a[4]});continue}
     if(m=c.match(/^Background\.Change\s*\(\s*['"]([^'"]+)['"]/i)){events.push({d:dist,t:'bgc',key:m[1]});continue}
-    if(m=c.match(/^Signal\[\s*['"]([^'"]+)['"]\s*\]\.Put\s*\(([^)]*)\)/i)){const a=sp(m[2]);events.push({d:dist,t:'sig',type:m[1],sec:+a[0],tk:a[1],ax:+a[2]||0,ay:+a[3]||0,az:+a[4]||0,rx:+a[5]||0,ry:+a[6]||0,rz:+a[7]||0});continue}
+    if(m=c.match(/^Signal\[\s*['"]?([^'"\]]+?)['"]?\s*\]\.Put\s*\(([^)]*)\)/i)){const a=sp(m[2]);events.push({d:dist,t:'sig',type:m[1],sec:+a[0],tk:a[1],ax:+a[2]||0,ay:+a[3]||0,az:+a[4]||0,rx:+a[5]||0,ry:+a[6]||0,rz:+a[7]||0});continue}
+    if(!/^(Structure|Station|Signal|Sound|Beacon|Texture|Train)\.Load|^Curve\.SetGauge|^Curve\.SetCenter|^Gauge\.Set|^(Train|PreTrain|CabIlluminance)(\[|\.)|^Track\[[^\]]*\]\.Gauge|^(Irregularity|Adhesion|FlangeNoise|RollingNoise|JointNoise)\.|^Sound3?D?(\[|\.)|^Beacon\.Put|^BveTs/i.test(c)){const nm=(c.replace(/\[[^\]]*\]/g,'[]').match(/^[A-Za-z0-9_.\[\]$]+/)||[c.slice(0,24)])[0];UNK[nm]=(UNK[nm]||0)+1}
   }
+  RPT.unk=UNK;
   events.sort((a,b)=>a.d-b.d);
   for(let i=0;i<events.length;i++){if(events[i].t==='ctr')events[i].nx=events.slice(i+1).find(x=>x.t==='curve');else if(events[i].t==='gtr')events[i].nx=events.slice(i+1).find(x=>x.t==='grad')}
   const trL={};
@@ -218,6 +238,7 @@ function parseMap(src){
   const objEvent=e=>{
     if(e.t==='tpos'){const o=tp(e.k);o.x=e.x;o.y=e.y}
     else if(e.t==='put')mk(e.key,e.d,e.len,e.tk,e.ax,e.ay,e);
+    else if(e.t==='putb')mk(e.key,e.d,e.len,e.tk,0,0,e);
     else if(e.t==='rep'){closeRep(e.id,e.d);rep[e.id]={s:e.d,key:e.key,tk:e.tk,ax:e.ax,ay:e.ay,iv:e.iv,ex:e}}
     else if(e.t==='repend')closeRep(e.id,e.d);
     else if(e.t==='secnew')secs.push({d:e.d,asp:e.asp});
@@ -249,10 +270,12 @@ function parseMap(src){
   UR=[];for(const o of objs){if(!/[\\/](rail|curve)[\\/]/i.test(structPath[o.key]||''))continue;for(let i=Math.floor(o.s/STEP);i<=Math.floor((o.s+o.len)/STEP);i++)UR[i]=1}
   UG=[];for(const o of objs){if(!/[\\/](tunnel|shieldtunnel|station)[\\/]/i.test(structPath[o.key]||''))continue;for(let i=Math.floor(o.s/STEP);i<=Math.floor((o.s+o.len)/STEP);i++)UG[i]=1}
   pts=P;trackEnd=end-100;
+  TRAT=trAt;TRDEF=tdefs;
   SECS=secs;ZONES=zones;FOGS=fogs;BGS=bgs;
   for(const o of objs){if(!o.sg)continue;let k=-1;for(let i=0;i<secs.length;i++)if(secs[i].d<=o.s+0.01)k=i;o.sg.ctrl=Math.max(0,Math.min(secs.length-1,k+(o.sg.sig.sec-1)))}
   for(const o of objs){
     const len=o.len;if(!(len>0))continue;
+    if(o.ex&&o.ex.t==='putb'){const a1=trAt(o.tk,o.s),a2=trAt(o.ex.tk2,o.s);o.pb={sx:a2.x-a1.x,dy:a2.y-a1.y}}
     const A=ptAt(o.s),ce=Math.cos(A.h),se=Math.sin(A.h),last=P[P.length-1].s;
     const kk=(ptAt(Math.min(o.s+len,last)).h-A.h)/len,rs=[];
     for(let u=1;u<=3;u++){const zz=len*u/3,Q=ptAt(Math.min(o.s+zz,last));
@@ -341,7 +364,7 @@ function drawObjs(P2){
   cx.globalAlpha=1;
 }
 function parseSigDef(t){
-  SIGDEF={};let cur=null;
+  let cur=null;
   for(const raw of t.split(/\r?\n/).slice(1)){
     const l=raw.replace(/\/\/.*$/,'');if(!l.trim()||l.trim()[0]==='#')continue;
     const f=l.split(',').map(x=>x.trim());
@@ -426,11 +449,31 @@ function vehAccel(){
   const kb=Math.max(kmh,10),Fb=(vtab(V.bf,kb,0)*(1-V.load)+vtab(V.bm,kb,0)*V.load)*V.N*(BCP/V.bcMax);
   return (Fp-Fb*(nt<=-8?1.1:1))/V.meff;
 }
-async function loadVehicle(){
+async function findVehicles(){
+  if(ZIP.vc)return ZIP.vc;
+  const list=[];
+  const all=[...ZIP.low].filter(([k,e])=>k.endsWith('.txt')&&e.us<=40000&&!/\/structures\//.test(k));
+  for(const pass of[all.filter(([k])=>/vehicle|train|車両/.test(k)),all]){
+  if(list.length)break;
+  for(const [k,e] of pass){
+    try{const h=new TextDecoder().decode(new Uint8Array((await ZIP.read(e)).slice(0,24)));if(/^\uFEFF?BveTs Vehicle \d/i.test(h))list.push(k)}catch(_){}
+  }}
+  return ZIP.vc={list,preferred:list.find(k=>MAPDIR&&k.startsWith(MAPDIR.toLowerCase())&&/\/3000\.txt$/.test(k))||list.find(k=>MAPDIR&&k.startsWith(MAPDIR.toLowerCase()))||list.find(k=>/\/3000\.txt$/.test(k))||list[0]};
+}
+function fillVsel(vs){
+  const box=$('vsel');box.innerHTML='';
+  if(vs.list.length<2)return;
+  const l=document.createElement('div');l.textContent='車両データ:';l.style.cssText='margin-top:10px;font-size:13px;opacity:.8';box.appendChild(l);
+  const s=document.createElement('select');s.style.cssText='max-width:100%;padding:10px;border-radius:8px;background:#0b0f14;color:#e8eef5;border:1px solid #334;font-size:14px';
+  for(const k of vs.list){const o=document.createElement('option');o.value=k;o.textContent=k.split('/').slice(-3).join('/');if(k===(ZIP.vsel||vs.preferred))o.selected=true;s.appendChild(o)}
+  s.onchange=()=>{ZIP.vsel=s.value;loadVehicle(s.value)};box.appendChild(s);
+}
+async function loadVehicle(vkSel){
   VEH=null;PANEL=null;$('rg').style.display='none';$('gauges').style.display='';
   if(!ZIP)return;
-  const vk=[...ZIP.low.keys()].find(k=>/\/vehicle\/3000\.txt$/.test(k));
-  if(!vk)return;
+  const vs=await findVehicles();fillVsel(vs);
+  const vk=vkSel||ZIP.vsel||vs.preferred;
+  if(!vk){$('log').textContent+='\n車両データ(BveTs Vehicle)が見つからないので、簡易の走行性能で走ります。';return}
   const vdir=vk.slice(0,vk.lastIndexOf('/')+1);
   const rd=async(rel,base)=>{const e=ZIP.low.get(resolveRel(base,rel).toLowerCase());return e?dec(await ZIP.read(e)):null};
   const V={};for(const l of dec(await ZIP.read(ZIP.low.get(vk))).split(/\r?\n/)){if(l.trim()[0]===';')continue;const m=l.match(/^\s*(\w+)\s*=\s*(.+?)\s*$/);if(m)V[m[1].toLowerCase()]=m[2]}
@@ -445,9 +488,9 @@ async function loadVehicle(){
     meff:M*num('dynamics.motorcarweight',36333)*(1+num('dynamics.motorcarinertiafactor',.1))+T*num('dynamics.trailerweight',28100)*(1+num('dynamics.trailerinertiafactor',.05))+pass,
     bcMax:num('ecb.maximumpressure',293577)/1000,bcRate:200,mrLow:num('compressor.lowerpressure',650000)/1000,mrHigh:num('compressor.upperpressure',750000)/1000,mrRate:num('compressor.compressionspeed',3953)/1000,
     breaker:bd?parseFloat(bd[1]):0.75,doorClose:num('door.closetime',3)};
-  if(!VEH.pf||!VEH.bf){VEH=null;return}
-  MRP=VEH.mrHigh;BCP=0;PWF=0;pdelay=0;
+  if(!VEH||!VEH.pf||!VEH.bf){VEH=null;$('log').textContent+='\n(性能データが読めないので、簡易の走行性能で走ります)'}else{MRP=VEH.mrHigh;BCP=0;PWF=0;pdelay=0}
   try{await buildPanel(await rd(V.panel,vdir),resolveRel(vdir,V.panel).replace(/[^\/]*$/,''))}catch(e){console.error(e)}
+  if(!VEH)return;
   $('log').textContent+='\n車両データ: '+vk.split('/').slice(-3,-2)[0]+' (編成 '+VEH.N+'両、空車重量約'+Math.round(VEH.meff/1000)+'t相当)';
 }
 async function buildPanel(txt,base){
@@ -455,10 +498,16 @@ async function buildPanel(txt,base){
   const els=[];let cur=null;
   for(const raw of txt.split(/\r?\n/)){const l=raw.replace(/;.*$/,'').trim();if(!l)continue;const h=l.match(/^\[(.+)\]$/);if(h){cur={type:h[1].toLowerCase()};els.push(cur);continue}const m=l.match(/^(\w+)\s*=\s*(.+)$/);if(m&&cur)cur[m[1].toLowerCase()]=m[2].trim()}
   const th=els.find(e=>e.type==='this');if(!th)return;
-  const X0=500,Y0=850,W=440,H=190,rg=$('rg'),s=176/W;
-  const url=async name=>{const e=ZIP.low.get(resolveRel(base,name).toLowerCase());return e?URL.createObjectURL(new Blob([await ZIP.read(e)],{type:'image/png'})):null};
+  const nd=els.filter(e=>e.type==='needle'),core=nd.filter(e=>['kmph','bc','mr'].includes(e.subject)),use=core.length?core:nd.slice(0,3);
+  if(!use.length)return;
+  let bx0=1e9,by0=1e9,bx1=-1e9,by1=-1e9;
+  for(const e of use){const [px,py]=(e.location||'0,0').split(',').map(Number),r=(+e.radius||80)*1.3;bx0=Math.min(bx0,px-r);by0=Math.min(by0,py-r);bx1=Math.max(bx1,px+r);by1=Math.max(by1,py+r)}
+  const X0=bx0,Y0=by0,W=bx1-bx0,H=by1-by0,rg=$('rg'),s=Math.min(176/W,78/H);
+  rg.style.width=(W*s)+'px';rg.style.height=(H*s)+'px';
+  const url=async name=>{if(!name)return null;const e=ZIP.low.get(resolveRel(base,name).toLowerCase());return e?URL.createObjectURL(new Blob([await ZIP.read(e)],{type:'image/png'})):null};
   const bg=await url(th.daytimeimage);if(!bg)return;
-  rg.innerHTML='';rg.style.backgroundImage='url('+bg+')';rg.style.backgroundSize=(2048*s)+'px '+(2048*s)+'px';rg.style.backgroundPosition=(-X0*s)+'px '+(-Y0*s)+'px';
+  const bi=new Image();bi.src=bg;await bi.decode();
+  rg.innerHTML='';rg.style.backgroundImage='url('+bg+')';rg.style.backgroundSize=(bi.naturalWidth*s)+'px '+(bi.naturalHeight*s)+'px';rg.style.backgroundPosition=(-X0*s)+'px '+(-Y0*s)+'px';
   const xy=v=>(v||'0,0').split(',').map(Number);
   const P={needles:[]};
   for(const e of els){
@@ -542,7 +591,7 @@ let last=performance.now();
 function loop(now){
   const dt=Math.min(0.05,(now-last)/1000);last=now;DT=dt;
   if(pts.length){
-    updSignals();const al=atsCalc();ATSL=al;{const kh=v*3.6;if(!atsB&&kh>al+2)atsB=true;else if(atsB&&(kh<=al-3||v<0.05))atsB=false;if(DOORS&&v>1)atsB=true}
+    updTrains(dt);updSignals();const al=atsCalc();ATSL=al;{const kh=v*3.6;if(!atsB&&kh>al+2)atsB=true;else if(atsB&&(kh<=al-3||v<0.05))atsB=false;if(DOORS&&v>1)atsB=true}
     let a=accel()-0.01*(v>0?1:0)-0.0003*v*v;
     // 勾配抵抗
     const i=Math.min(pts.length-2,Math.floor(pos/STEP));if(v<0.3&&rev)dir=rev;a-=9.8*dir*((pts[i+1].y-pts[i].y)/STEP);
@@ -698,11 +747,117 @@ async function handleZip(f){
     ZIP=await openZip(f);
     const maps=[...ZIP.ents.keys()].filter(n=>/(^|\/)map[^\/]*\.txt$/i.test(n)).sort();
     const box=$('maps');box.innerHTML='';
-    $('log').textContent=`zip: ${ZIP.ents.size}ファイル。`+(maps.length?'走るマップを選んでください。':'マップ(Map*.txt)が見つかりません。');
-    for(const n of maps){const b=document.createElement('button');b.textContent=n.split('/').pop();b.onclick=()=>loadZipMap(n);box.appendChild(b)}
+    $('log').textContent=`zip: ${ZIP.ents.size}ファイル。`+(maps.length?'走るマップのボタンを押してください。勾配・駅・信号などが別ファイルのときは、先に、その左の☐にチェックを入れてから押してください。':'マップ(Map*.txt)が見つかりません。');
+    for(const n of maps){const row=document.createElement('div');row.className='mrow';const cb=document.createElement('input');cb.type='checkbox';cb.dataset.n=n;const b=document.createElement('button');b.textContent=n.split('/').pop();b.onclick=()=>loadZipMap(n,[...box.querySelectorAll('input:checked')].map(x=>x.dataset.n).filter(x=>x!==n));row.appendChild(cb);row.appendChild(b);box.appendChild(row)}
   }catch(err){$('log').textContent='zip読み込みエラー: '+err.message}
 }
-async function loadZipMap(name){
+async function expandInc(t,dir,depth){
+  if(depth>5)return t;
+  const re=/\binclude\s*\(?\s*['"]([^'"]+)['"]\s*\)?\s*;?/gi;let out='',last=0,m;
+  while((m=re.exec(t))){
+    out+=t.slice(last,m.index);
+    const p=resolveRel(dir,m[1]),e=ZIP.low.get(p.toLowerCase());
+    if(e)out+='\n;'+await expandInc(dec(await ZIP.read(e)),p.replace(/[^\/]*$/,''),depth+1)+'\n;';else RPT.missing.add('Include: '+m[1]);
+    last=re.lastIndex;
+  }
+  return out+t.slice(last);
+}
+function buildReport(){
+  const keys=new Set(OBJS.map(o=>o.key).filter(Boolean));let miss=0,ex=[],ext={},noList=0;
+  for(const k of keys){const p=structPath[k];if(!p){noList++;continue}const e=((p.match(/\.(\w+)$/)||[])[1]||'?').toLowerCase();ext[e]=(ext[e]||0)+1;
+    if(ZIP&&!ZIP.low.get(resolvePath(p).toLowerCase())){miss++;if(ex.length<6)ex.push(p.replace(/\\/g,'/').split('/').pop())}}
+  const unk=Object.entries(RPT.unk||{}).sort((a,b)=>b[1]-a[1]).slice(0,14).map(([k,v])=>k+'\u00d7'+v).join(', ');
+  const L=[];
+  L.push('\u3010\u8aad\u307f\u8fbc\u307f\u30ec\u30dd\u30fc\u30c8\u3011');
+  L.push('\u30de\u30c3\u30d7: '+($('log').textContent.split('\n')[0]||'').slice(0,120));
+  L.push('\u672a\u5bfe\u5fdc\u306e\u547d\u4ee4: '+(unk||'\u306a\u3057'));
+  L.push('\u4f7f\u3046\u69cb\u9020\u7269: '+keys.size+'\u7a2e\u985e (\u4e00\u89a7\u306b\u306a\u3044 '+noList+'\u3001\u30d5\u30a1\u30a4\u30eb\u304c\u306a\u3044 '+miss+')');
+  L.push('\u5f62\u5f0f: '+Object.entries(ext).map(([k,v])=>'.'+k+'='+v).join(' '));
+  if(ex.length)L.push('\u898b\u3064\u304b\u3089\u306a\u3044\u4f8b: '+ex.join(', '));
+  if(RPT.bin.size)L.push('\u30d0\u30a4\u30ca\u30ea\u7b49\u3067\u8aad\u3081\u306a\u3044\u30e2\u30c7\u30eb(\u8d70\u884c\u4e2d\u306b\u691c\u51fa): '+RPT.bin.size+'\u500b '+[...RPT.bin].slice(0,5).join(', '));
+  if(RPT.dds.size)L.push('DDS\u753b\u50cf(\u672a\u5bfe\u5fdc): '+RPT.dds.size+'\u500b');
+  if(RPT.texMissing.size)L.push('\u753b\u50cf\u304c\u306a\u3044: '+RPT.texMissing.size+'\u500b '+[...RPT.texMissing].slice(0,5).join(', '));
+  if(RPT.missing.size)L.push('\u305d\u306e\u4ed6: '+[...RPT.missing].slice(0,5).join(', '));
+  L.push('\u8eca\u4e21: '+(VEH?'\u6027\u80fd\u30c7\u30fc\u30bf\u3042\u308a':'\u7c21\u6613')+' / \u30d1\u30cd\u30eb: '+(PANEL?'\u3042\u308a':'\u306a\u3057'));
+  $('rpt').value=L.join('\n');
+}
+$('trshow').onchange=e=>{SHOWTR=e.target.checked};
+$('rptcopy').onclick=()=>{buildReport();const t=$('rpt').value;if(navigator.clipboard)navigator.clipboard.writeText(t).then(()=>toast('\u30b3\u30d4\u30fc\u3057\u307e\u3057\u305f')).catch(()=>$('rpt').select());else $('rpt').select()};
+function evalArg(s){const t=String(s).replace(/\brand\s*\(/g,'__r(').replace(/\bfloor\s*\(/g,'Math.floor(');if(!/^[\d\s+\-*/%().,]*$/.test(t.replace(/Math\.floor|__r/g,'')))return NaN;try{return Function('__r','return ('+t+')')(x=>Math.random()*x)}catch(e){return NaN}}
+async function loadTrains(){
+  TRLIST=[];TRCARS.length=0;
+  if(!ZIP||!TRDEF)return;
+  const lc={};for(const k in structPath)lc[k.toLowerCase()]=k;
+  const cache={};let n=0;
+  for(const key in TRDEF){
+    const T=TRDEF[key];if(!T.file||!T.stops.length)continue;
+    let def=cache[T.file];
+    if(!def){
+      def=cache[T.file]={cars:[]};
+      const e=ZIP.low.get(resolveRel(MAPDIR,T.file).toLowerCase());
+      if(!e){RPT.missing.add('列車定義 '+T.file);continue}
+      const txt=dec(await ZIP.read(e));
+      for(const blk of txt.split(/\[structure\]/i).slice(1)){
+        const g=nm=>{const m=blk.match(new RegExp('^\\s*'+nm+'\\s*=\\s*(\\S+)','im'));return m?m[1]:null};
+        const k=g('key'),dist=parseFloat(g('distance')),span=parseFloat(g('span'));
+        if(k&&!isNaN(dist)){const rk=lc[k.toLowerCase()];if(!rk)RPT.missing.add('列車の車両 '+k);def.cars.push({key:rk,dist,span:span||19})}
+      }
+    }
+    if(!def.cars.length)continue;
+    const dir=T.dir<0?-1:1,stops=T.stops.slice().sort((a,b)=>dir<0?b.d-a.d:a.d-b.d);
+    TRLIST.push({key,tk:String(T.tk),dir,cars:def.cars,stops,active:false,done:false,d:0,v:0,si:0,dwell:0,vmax:80/3.6,acc:2.5});n++;
+  }
+  $('log').textContent+='\n他の列車: '+n+'本';
+}
+function updTrains(dt){
+  TRCARS.length=0;
+  if(!SHOWTR||!TRLIST.length||!TRAT)return;
+  let act=0;for(const T of TRLIST)if(T.active)act++;
+  const last=pts[pts.length-1].s;
+  for(const T of TRLIST){
+    if(T.done)continue;
+    const sg=T.dir;
+    if(!T.active){
+      const s0=T.stops[0].d;
+      if(act<6&&s0>pos+150&&s0-pos<3500){T.active=true;act++;T.d=s0-sg*(500+Math.random()*500);T.v=15;T.si=0;T.dwell=0;T.vmax=80/3.6;T.acc=2.5}
+      else continue;
+    }
+    const S=T.stops[T.si];
+    if(T.dwell>0){T.dwell-=dt;T.v=0;if(T.dwell<=0)T.si++}
+    else if(S){
+      const dist=(S.d-T.d)*sg,vp=Math.sqrt(2*S.decel*Math.max(0,dist-0.5)),vt=Math.min(T.vmax,vp);
+      if(T.v<vt)T.v=Math.min(vt,T.v+T.acc*dt);else T.v=Math.max(vt,T.v-S.decel*1.3*dt);
+      T.d+=sg*T.v*dt;
+      if((S.d-T.d)*sg<=0.3||((S.d-T.d)*sg<2&&T.v<0.3)){T.d=S.d;T.v=0;T.dwell=S.wait;T.vmax=Math.max(10,S.vmax)/3.6;T.acc=S.accel}
+    }else{T.v=Math.min(T.vmax,T.v+T.acc*dt);T.d+=sg*T.v*dt}
+    if((sg<0&&T.d<pos-1200)||(sg>0&&T.d>pos+4500)||T.d<-300||T.d>last+300){T.active=false;T.done=true;continue}
+    for(const c of T.cars){
+      const s=T.d+sg*c.dist;if(Math.abs(s-pos)>700||s<0||s>last)continue;
+      const tr0=TRAT(T.tk,s);
+      if(!c.key){const L=17,b0=sg<0?s-L:s;TRCARS.push({box:true,s,s0:Math.max(0,b0),len:L,tx:tr0.x,ty:tr0.y});continue}
+      const s0=sg<0?s-c.span:s,tr=tr0,A=ptAt(Math.max(0,s0)),B=ptAt(Math.min(last,s0+c.span));
+      TRCARS.push({s,len:c.span,key:c.key,tx:tr.x,ty:tr.y,ex:{rx:0,ry:sg<0?180:0,rz:0,az:0},pre:true,hc:Math.atan2(B.x-A.x,B.z-A.z),yaw:0,pc:[0,0,0],pr:[0,0,0],pv:[0,0,0],far:700});
+    }
+  }
+}
+async function loadZipMap(name,extras){
+  $('log').textContent='読み込み中…';
+  try{
+    const names=[name,...(extras||[])];MAPDIR=name.slice(0,name.lastIndexOf('/')+1);
+    const texts=[];for(const n of names)texts.push(await expandInc(dec(await ZIP.read(ZIP.ents.get(n))),n.slice(0,n.lastIndexOf('/')+1),0));
+    structPath={};SIGDEF={};staNames={};
+    for(let k=0;k<names.length;k++){
+      const dir=names[k].slice(0,names[k].lastIndexOf('/')+1),t=texts[k],find=fn=>ZIP.low.get((dir+fn).toLowerCase());
+      for(const m of t.matchAll(/Structure\.Load\(\s*['"]([^'"]+)['"]/gi)){const e=find(m[1]);if(e)dec(await ZIP.read(e)).split(/\r?\n/).forEach((l,i)=>{if(i===0&&/^BveTs/i.test(l))return;if(/^\s*\/\//.test(l))return;const j=l.indexOf(',');if(j>0)structPath[l.slice(0,j).trim()]=l.slice(j+1).trim()})}
+      for(const m of t.matchAll(/Signal\.Load\(\s*['"]([^'"]+)['"]/gi)){const e=find(m[1]);if(e)parseSigDef(dec(await ZIP.read(e)))}
+      for(const m of t.matchAll(/Station\.Load\(\s*['"]([^'"]+)['"]/gi)){const e=find(m[1]);if(e)dec(await ZIP.read(e)).split(/\r?\n/).slice(1).forEach(l=>{if(l[0]==='#')return;const a=l.split(',');if(a[0]&&a[1])staNames[a[0].trim()]=a[1].trim()})}
+    }
+    loadText(texts.join('\n;0;\n'),names.map(n=>n.split('/').pop()).join(' + '));
+    loadVehicle();
+    loadTrains();
+  }catch(err){$('log').textContent='読み込みエラー: '+err.message}
+}
+async function loadZipMapOld(name){
   $('log').textContent='読み込み中…';
   try{
     const dir=name.slice(0,name.lastIndexOf('/')+1);MAPDIR=dir;
@@ -740,7 +895,7 @@ $('file').onchange=async e=>{
   if(mapT)loadText(mapT,mapN);else if(mapText)loadText(mapText,'マップ');
 };
 $('load').onclick=()=>loadText($('ta').value||DEMO,'貼り付け');
-$('bm').onclick=()=>{$('menu').style.display='block'};
+$('bm').onclick=()=>{try{buildReport()}catch(e){}$('menu').style.display='block'};
 $('close').onclick=()=>{$('menu').style.display='none'};
 const gv=$('gv'),gl=gv.getContext('webgl',{antialias:true});
 if(gl){
@@ -775,7 +930,7 @@ if(gl){
       const [key,f]=MQ.shift();MLOAD++;
       (async()=>{try{
         const t=new TextDecoder('latin1').decode(await ZIP.read(f));
-        if(!/^xof \d+txt/.test(t))throw 0;
+        if(!/^xof \d+txt/.test(t)){RPT.bin.add(f.name.split('/').pop());throw 0}
         const d=buildModel(parseX(t)),b=gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,d.data,gl.STATIC_DRAW);
         if(MC[key])Object.assign(MC[key],{ready:1,buf:b,groups:d.groups,dir:f.name.slice(0,f.name.lastIndexOf('/')+1)});
@@ -799,7 +954,7 @@ if(gl){
     const k=path.replace(/\\/g,'/').toLowerCase(),t=TX[k];
     if(t)return t.ready?t:null;
     const e=ZIP.low.get(k);
-    if(!e||/\.dds$/.test(k)){TX[k]={fail:1};return null}
+    if(!e||/\.dds$/.test(k)){if(!e)RPT.texMissing.add(k.split('/').pop());else RPT.dds.add(k.split('/').pop());TX[k]={fail:1};return null}
     TX[k]={};TQ.push([k,e]);tpump();return null;
   }
   async function tpump(){
@@ -821,11 +976,12 @@ if(gl){
   }
   function drawModel(o){
     if(window.SKIP&&window.SKIP.has(o.key))return true;
-    const kk0=o.sg?sigKey(o):o.key;if(!kk0||o.s>pos+300)return !!o.sg;
+    const kk0=o.sg?sigKey(o):o.key;if(!kk0||o.s>pos+(o.far||300))return !!o.sg;
     const m=modelFor(kk0);if(!m)return false;
     const P=ptAt(o.s),Q=ptAt(o.s+STEP),p=0,h=o.pre?o.hc+(o.yaw||0):P.h,e=o.ex||{};
     const f=[Math.sin(h)*Math.cos(p),Math.sin(p),Math.cos(h)*Math.cos(p)],r=[Math.cos(h),0,-Math.sin(h)],u=cross(f,r);
-    const R=(e.rx||e.ry||e.rz)?rot(e.rx||0,e.ry||0,e.rz||0):[[1,0,0],[0,1,0],[0,0,1]];
+    let R=(e.rx||e.ry||e.rz)?rot(e.rx||0,e.ry||0,e.rz||0):[[1,0,0],[0,1,0],[0,0,1]];
+    if(o.pb){R=R.map(r=>r.slice());for(let i=0;i<3;i++)R[i][0]*=o.pb.sx;R[1][0]+=o.pb.dy}
     const B=ptAt(Math.min(o.s+o.len,pts[pts.length-1].s)),kk=(o.len>0&&!o.pre)?(B.h-P.h)/o.len:0;
     MD.push([m,[r[0],r[1],-r[2],0,u[0],u[1],-u[2],0,f[0],f[1],-f[2],0,P.x,P.y,-P.z,1],[R[0][0],R[1][0],R[2][0],0,R[0][1],R[1][1],R[2][1],0,R[0][2],R[1][2],R[2][2],0,o.tx*Math.cos(o.yaw||0),o.ty,(e.az||0)+o.tx*Math.sin(o.yaw||0),1],kk,o.pc||[0,0,0],o.len,o.pr||[0,0,0],o.pv||[0,0,0],(o.sg&&o.sg.kind==='flare')?Math.max(0,o.s-pos):-1]);
     return true;
@@ -851,6 +1007,12 @@ if(gl){
       const A=ptAt(o.s),B=ptAt(Math.min(o.s+o.len,end)),col=RC[o.col]||(RC[o.col]=rgb(o.col)),C=[];
       for(const P of[A,B])for(const l of[o.l0,o.l1])for(const y of[o.y0,o.y1])C.push(at(P,l,y));
       for(const f of FC)quad(C[f[0]],C[f[1]],C[f[2]],C[f[3]],shade(col,f[4]));
+    }
+    for(const o of TRCARS){
+      if(!o.box){drawModel(o);continue}
+      const A=ptAt(o.s0),B=ptAt(Math.min(pts[pts.length-1].s,o.s0+o.len)),C=[];
+      for(const P of[A,B])for(const l of[o.tx-1.4,o.tx+1.4])for(const y of[o.ty+.4,o.ty+3.7])C.push(at(P,l,y));
+      for(const f of FC)quad(C[f[0]],C[f[1]],C[f[2]],C[f[3]],shade([.82,.84,.88],f[4]));
     }
     for(const st of stations){
       if(st.pos<pos-5||st.pos>pos+450)continue;
